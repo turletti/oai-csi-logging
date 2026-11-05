@@ -6,6 +6,10 @@ v8.8 (2026-10-05): "subcarrier" granularity of logger v3.1 (declared 9-column la
       12*rb + sc); CSI_SUBCARRIER_SAMPLING and OCUDU pilot-only files (every comb-th subcarrier) leave gaps; v3.1
       detected by "format_version" (OCUDU files have no first_carrier_offset).
       boxplot(labels=) -> tick_labels= (labels removed in matplotlib 3.11; tick_labels needs >= 3.9).
+v8.8 (2026-11-05): matplotlib rendering serialized by one process-wide lock (pyplot state and the mathtext parser,
+      used for tick labels such as "$\\mathdefault{10^{-10}}$", are not thread-safe: concurrent Streamlit runs -
+      live refresh, several tabs - raised ParseException); figures closed after display. UTC markers (logger v3.1)
+      are shown in local time: --tz IANA name, default the timezone of the host running Streamlit.
 v8.8: live mode: follows a CSV being appended (e.g. the copy made by 5g_ansible playbooks/csi_live.yml),
       sliding window of complete flush batches, auto-refresh, selectable views; upload mode unchanged.
       streamlit run streamlit_csi_visualizer_v8.8.py -- --live /path/csi_per_rb.csv [--window 120] [--refresh 10]
@@ -67,7 +71,7 @@ def add_time_axis(ax, timestamps_unix):
     ax2.set_xlim(ax.get_xlim())                 # align with bottom axis coordinates
     xt = np.linspace(0, t_max, 7)               # ticks span ONLY the real data range
     ax2.set_xticks(xt)
-    ax2.set_xticklabels([datetime.utcfromtimestamp(t0 + x).strftime('%H:%M:%S') for x in xt],
+    ax2.set_xticklabels([_fmt_marker(t0 + x) for x in xt],
                         rotation=45, ha='left', fontsize=9)
     ax2.set_xlabel(TIME_LABEL, fontsize=10, fontweight='bold')
 
@@ -82,7 +86,18 @@ class Numerology:
 # ===================== VECTORIZED PARSER (validated equivalent to v7.3) =====================
 # Logger flush period (s): csi_flush_thread_func() sleeps 5 s between flushes
 FLUSH_PERIOD_S = 5.0
-TIME_LABEL = 'gNB local time'   # set to 'UTC' after parsing a logger v3.1 file
+TIME_LABEL = 'gNB local time'   # set after parsing: local time for UTC markers (logger v3.1)
+MARKERS_UTC = False              # True after parsing a logger v3.1 file (UTC markers)
+DISPLAY_TZ = None                # --tz (zoneinfo); None = timezone of the host running Streamlit
+
+def _fmt_marker(t, utc=None):
+    """HH:MM:SS of a marker epoch: UTC markers in the display timezone, older markers as written (pod clock)."""
+    if not (MARKERS_UTC if utc is None else utc):
+        return datetime.utcfromtimestamp(t).strftime('%H:%M:%S')   # timegm of the naive pod-clock string
+    return (datetime.fromtimestamp(t, DISPLAY_TZ) if DISPLAY_TZ else datetime.fromtimestamp(t)).strftime('%H:%M:%S')
+
+def _tz_name(t):
+    return datetime.fromtimestamp(t, DISPLAY_TZ).tzname() if DISPLAY_TZ else time.strftime('%Z', time.localtime(t))
 
 def _parse_csi(content: bytes, verbose=True):
     # Takes raw bytes (not the UploadedFile): Streamlit hashes UploadedFile with its read position,
@@ -379,12 +394,28 @@ class LiveTail:
 def _live_tail(path):
     return LiveTail(path)
 
+@st.cache_resource
+def _mpl_lock():
+    # One lock per process (cache_resource), not per script run: pyplot state and the mathtext parser are
+    # shared by the threads Streamlit uses for concurrent runs (sessions, live fragment reruns).
+    return threading.Lock()
+
+def show_fig(make, *args, **kwargs):
+    """Build, display and close a figure while holding the matplotlib lock."""
+    with _mpl_lock():
+        fig = make(*args, **kwargs)
+        try:
+            st.pyplot(fig, width='stretch')
+        finally:
+            plt.close(fig)
+
 def _cli_args():
     # streamlit run streamlit_csi_visualizer_v8.8.py -- --live PATH --window S --refresh S
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--live", default="")
     ap.add_argument("--window", type=int, default=120)
     ap.add_argument("--refresh", type=int, default=10)
+    ap.add_argument("--tz", default="", help="IANA timezone for UTC markers (default: host timezone)")
     return ap.parse_known_args(sys.argv[1:])[0]
 
 def detect_gaps(timestamps, threshold_s=1.0):
@@ -495,7 +526,7 @@ def _heatmap_facets(groups, values, rbs, tsec, t0, window, n_rb, n_bins, cmap, c
     axs[-1].set_xlabel('Time (s from start)')
     ax2 = axs[0].twiny(); ax2.set_xlim(axs[0].get_xlim())
     xt = np.linspace(0, n_bins*window, 7); ax2.set_xticks(xt)
-    ax2.set_xticklabels([datetime.utcfromtimestamp(t0 + x).strftime('%H:%M:%S') for x in xt], rotation=45, ha='left', fontsize=9)
+    ax2.set_xticklabels([_fmt_marker(t0 + x) for x in xt], rotation=45, ha='left', fontsize=9)
     ax2.set_xlabel(TIME_LABEL)
     plt.tight_layout(); return fig
 
@@ -813,6 +844,9 @@ TAB_NAMES = ["📋 Summary","📈 Distribution","📊 Per-RB","🔥 Heatmap Mag"
     "📡 Multipath","🎯 MIMO","🎯 Slot Quality","⏱️ Slot Temporal","📍 Slot RB",
     "📡 Antenna Diag","🔍 RB Noise","⏱️ Time Anomalies","🌀 Phase Analysis"]
 _args = _cli_args()
+if _args.tz:
+    from zoneinfo import ZoneInfo
+    DISPLAY_TZ = ZoneInfo(_args.tz)
 st.sidebar.header("📡 Source")
 LIVE = st.sidebar.radio("Source", ["Upload file", "Live file"], index=1 if _args.live else 0,
                         horizontal=True) == "Live file"
@@ -853,7 +887,7 @@ else:
         if not exists:
             st.warning(f"⏳ Waiting for {live_path}"); return
         age = time.time() - getattr(_tail, "mtime", time.time())
-        last = datetime.utcfromtimestamp(k[2]).strftime('%H:%M:%S') if k[2] else "-"
+        last = _fmt_marker(k[2], b'UTC' in (_tail.json_hdr or b'')) if k[2] else "-"
         msg = (f"🔴 Live · {live_path} · {k[1]} batches in window · last batch {last} (marker time) · "
                f"file updated {age:.0f} s ago · restarts {k[0]}")
         if age > 3 * FLUSH_PERIOD_S:
@@ -895,7 +929,10 @@ if parsed_data.get('sc_view') is not None:
 stats = parsed_data['stats']
 # v3.1 files: RB indices already offset-corrected (OAI: first_carrier_offset; OCUDU: no DC-centred buffer)
 _v31 = 'first_carrier_offset' in _meta or str(_meta.get('format_version', '')) == '3.1'
-TIME_LABEL = 'UTC' if 'UTC' in str(_meta.get('timestamp', '')) else 'gNB local time'
+MARKERS_UTC = 'UTC' in str(_meta.get('timestamp', ''))
+_ts_all = parsed_data['timestamps']
+_t_ref = float(np.nanmin(_ts_all)) if len(_ts_all) and np.isfinite(_ts_all).any() else time.time()
+TIME_LABEL = f"Local time ({_tz_name(_t_ref)}, from UTC markers)" if MARKERS_UTC else 'gNB local time'
 
 c = st.columns(5)
 c[0].metric("Records", f"{stats['total_records']:,}")
@@ -992,21 +1029,21 @@ if 0 in tabs:
             analysis="**Purpose.** Entry view: amplitude |H| (link quality per subcarrier) and phase of the estimated channel. Leading all-zero RBs = guard band read by the logger (index offset bug) unless the guard-band correction is set.\n\n**Anomalies / health.** Check that the record count, duration and % of zeros match the expected scenario. A collapsing mean magnitude or an unexpected % of zeros points to a link, RF-gain or allocation problem.")
 if 1 in tabs:
     with tabs[1]:
-        st.pyplot(plot_distribution(mags_f), width='stretch')
+        show_fig(plot_distribution, mags_f)
         _fx(r"\mathrm{CDF}(x) = \frac{1}{N}\sum_{i=1}^{N}\mathbf{1}\!\left[\,|H_i| \le x\,\right]",
             r"\hat f(x) = \frac{1}{N h}\sum_{i=1}^{N} K\!\left(\frac{x-|H_i|}{h}\right) \quad (\text{KDE, Gaussian kernel})",
             note="Histogram, CDF (cumulative), boxplot (quartiles) and density + KDE of the magnitude.",
             analysis="**Purpose.** Statistical shape of |H| over the whole run. A spike at 0 = guard band read by the logger (index offset bug) unless the guard-band correction is set; the main lobe = measured RBs. Mean < median reflects the pull from the zeros.\n\n**Anomalies / health.** Healthy channel = a clean, tight active lobe. A pronounced low tail = deep fades; a lobe that widens or shifts = changing conditions (cross-check with the Timeline). On the CDF, the initial plateau = fraction of zero values.")
 if 2 in tabs:
     with tabs[2]:
-        st.pyplot(plot_per_rb(mags_f, rbs_f), width='stretch')
+        show_fig(plot_per_rb, mags_f, rbs_f)
         _fx(r"\mu_r = \frac{1}{N_r}\sum_{i\in r} |H_i| \qquad \sigma_r = \sqrt{\frac{1}{N_r}\sum_{i\in r}\bigl(|H_i|-\mu_r\bigr)^2}",
             r"\text{Range}_r = \bigl[\min_{i\in r}|H_i|,\ \max_{i\in r}|H_i|\bigr]",
             note="Mean / std / range per RB (frequency selectivity). Zeros included.",
             analysis="**Purpose.** Channel frequency selectivity: mu_r is the frequency response, sigma_r the stability of each sub-band. Basis for understanding why some RBs carry throughput better.\n\n**Anomalies / health.** A fairly flat response = weakly selective channel (favourable). Localized dips in mu_r = frequency-fading notches; a high sigma_r on specific RBs = narrowband noise/interference. Leading RBs constantly at 0 = guard band read by the logger (index offset bug) unless the guard-band correction is set.")
 if 3 in tabs:
     with tabs[3]:
-        st.pyplot(plot_heatmap_mag_with_time(mags_f, rbs_f, frames_f, ts_f, ants_f, hm_window, hm_per_ant, slots=slots_f), width='stretch')
+        show_fig(plot_heatmap_mag_with_time, mags_f, rbs_f, frames_f, ts_f, ants_f, hm_window, hm_per_ant, slots=slots_f)
         _fx(r"b(t) = \left\lfloor t / W \right\rfloor \quad (W = \text{window, s})",
             r"G(r,b) = \frac{1}{N_{r,b}}\!\!\sum_{\substack{i:\,rb_i=r\\ b(t_i)=b}}\!\! |H_i| \;,\qquad G(r,b)=\mathrm{NaN}\ \text{if}\ N_{r,b}=0",
             note="Mean per cell (RB x time-bin), faceted per slot and per antenna. Slots are distinct TX "
@@ -1015,40 +1052,40 @@ if 3 in tabs:
             analysis="**Purpose.** The key view: joint frequency x time evolution of the channel, one panel per slot. Horizontal bands = frequency structure; variations along time = mobility / environment change. Ideal to tie a performance drop to a precise instant.\n\n**Anomalies / health.** Stable channel = regular colours over time within a panel. A sharp vertical break = regime change (handover, UE repositioning); dark columns = signal loss / measurement gap; a dead RB line = failing sub-band. NB: periodic vertical stripes that appear only when several slots are mixed are an aggregation artifact, not a channel effect — that is why the heatmap is split per slot.")
 if 4 in tabs:
     with tabs[4]:
-        st.pyplot(plot_timeline(mags_f, phases_f, ts_f), width='stretch')
+        show_fig(plot_timeline, mags_f, phases_f, ts_f)
         _fx(r"p_q(b) = Q_q\bigl\{\,|H_i| : b(t_i)=b\,\bigr\}, \quad q\in\{5,50,95\}",
             r"S(f) = \bigl|\,\mathcal{F}\{\,p_{50}(b) - \overline{p_{50}}\,\}\,\bigr|",
             note="Per-bin (10 s) percentile bands + spectrum of the median (uniform 10 s sampling -> correct Hz axis).",
             analysis="**Purpose.** Overall temporal stability and periodicities. The p5-p95 bands = instantaneous spread; the spectrum of the median reveals cycles (mobility, antenna rotation, periodic interference).\n\n**Anomalies / health.** Tight bands and a flat median = stable channel. Widening bands or median jumps = instability; a sharp spectral peak = a periodic source (interference, traffic cycle) to investigate.")
 if 5 in tabs:
     with tabs[5]:
-        st.pyplot(plot_heatmap_phase_with_time(phases_f, rbs_f, frames_f, ts_f, ants_f, hm_window, hm_per_ant, slots=slots_f), width='stretch')
+        show_fig(plot_heatmap_phase_with_time, phases_f, rbs_f, frames_f, ts_f, ants_f, hm_window, hm_per_ant, slots=slots_f)
         _fx(r"G_\varphi(r,b) = \frac{1}{N_{r,b}}\!\!\sum_{\substack{i:\,rb_i=r\\ b(t_i)=b}}\!\! \varphi_i",
             note="Arithmetic mean of the phase per RB x bin cell, faceted per slot. WARNING: phase is circular; "
                  "the arithmetic mean is only valid for small dispersions.",
             analysis="**Purpose.** Phase structure in frequency x time (one panel per slot): informs on timing/delay and channel coherence.\n\n**Anomalies / health.** Phase rotating quickly over time = frequency error (CFO) or strong mobility; discontinuities = sync losses. WARNING: interpret with care (arithmetic mean of a circular quantity) and remember zero-valued RBs sit at phase 0.")
 if 6 in tabs:
     with tabs[6]:
-        st.pyplot(plot_multipath(mags_f, phases_f, rbs_f), width='stretch')
+        show_fig(plot_multipath, mags_f, phases_f, rbs_f)
         _fx(r"\sigma^{\varphi}_r = \operatorname{std}\bigl\{\varphi_i : rb_i = r\bigr\} \ \text{(rad)}",
             r"\text{RMS}_\varphi = \sqrt{\frac{1}{N_{rb}}\sum_r \bigl(\sigma^{\varphi}_r\bigr)^2}",
             note="Per-RB phase spread and global RMS (indicator of delay spread / coherence).",
             analysis="**Purpose.** Per-RB phase dispersion approximates delay spread / coherence bandwidth. Low dispersion = weakly dispersive channel (near-LOS); high = rich multipath -> reduced frequency coherence.\n\n**Anomalies / health.** A sudden rise of the spread or RMS = onset of reflections/multipath (can explain an MCS drop). Very uneven dispersion between neighbouring RBs = selective interference.")
 if 7 in tabs:
     with tabs[7]:
-        st.pyplot(plot_mimo(mags_f, slots_f, ants_f, ports_f, stats), width='stretch')
+        show_fig(plot_mimo, mags_f, slots_f, ants_f, ports_f, stats)
         _fx(r"\mu_g = \frac{1}{N_g}\sum_{i\in g} |H_i|, \qquad g \in \{\text{slot},\ \text{antenna},\ \text{port}\}",
             note="Mean magnitude per slot (boxplot), per RX antenna and per TX port.",
             analysis="**Purpose.** Branch comparison: balance across slots, RX antennas and TX ports. In multi-antenna, lets you check the symmetry of the RF chains.\n\n**Anomalies / health.** Antennas/ports at comparable levels = balanced chains. One clearly weaker antenna/port = RF imbalance, cabling, or mis-set gain; an atypical slot = scheduling/allocation issue.")
 if 8 in tabs:
     with tabs[8]:
-        st.pyplot(plot_slot_signal_quality(mags_f, slots_f, stats), width='stretch')
+        show_fig(plot_slot_signal_quality, mags_f, slots_f, stats)
         _fx(r"\mathrm{CV} = \frac{\sigma}{\mu} \qquad \mathrm{PAPR} = \frac{\max_i |H_i|}{\mu}",
             note="Distribution (violin), variability CV = sigma/mu (dimensionless), PAPR and CDF per slot.",
             analysis="**Purpose.** Per-slot quality: CV measures relative stability, PAPR the dynamics, the CDF the spread. Useful to compare slots carrying different UEs/flows.\n\n**Anomalies / health.** Low CV and similar distributions = homogeneous, stable slots. A high CV on a slot = instability (interference, scheduling); an abnormal PAPR or a shifted CDF = behaviour to isolate.")
 if 9 in tabs:
     with tabs[9]:
-        st.pyplot(plot_slot_temporal_stability(mags_f, slots_f, frames_f, ts_f, hm_window), width='stretch')
+        show_fig(plot_slot_temporal_stability, mags_f, slots_f, frames_f, ts_f, hm_window)
         _fx(r"\mu_{s,b} = \frac{1}{N_{s,b}}\!\!\sum_{\substack{i:\,slot=s\\ b(t_i)=b}}\!\! |H_i|, \qquad \sigma_{s,b} = \sqrt{\tfrac{1}{N_{s,b}}\!\sum (|H_i|-\mu_{s,b})^2}",
             r"\mathrm{CV}_s = \frac{\operatorname{nanstd}_b\!\left(\mu_{s,b}\right)}{\operatorname{nanmean}_b\!\left(\mu_{s,b}\right)}",
             note="Per (slot, 10 s bin): mean and standard deviation - zeros kept. An empty bin -> NaN, "
@@ -1056,7 +1093,7 @@ if 9 in tabs:
             analysis="**Purpose.** Per-slot temporal stability (mu, sigma per bin; CV of bin-means). This is the direct link to throughput/BLER: a slot whose mu drops or whose CV rises explains a degradation at a given instant.\n\n**Anomalies / health.** Flat curves and low CV = stable slot. A mu drop, a sigma spike or a high CV = an event to correlate with the logs. Gaps (empty bins) indicate partial slot coverage, without biasing the stats.")
 if 10 in tabs:
     with tabs[10]:
-        st.pyplot(plot_slot_rb_pattern(mags_f, slots_f, rbs_f), width='stretch')
+        show_fig(plot_slot_rb_pattern, mags_f, slots_f, rbs_f)
         _fx(r"G(s,r) = \frac{1}{N_{s,r}}\!\!\sum_{\substack{i:\,slot=s\\ rb_i=r}}\!\! |H_i|",
             r"\text{dead RB}: \ \mu_{s,r} \le Q_5\bigl\{|H|\bigr\}",
             note="Magnitude pattern Slot x RB, mean/std per RB, and dead/weak RBs (<= 5th percentile).",
@@ -1064,7 +1101,7 @@ if 10 in tabs:
 if 11 in tabs:
     with tabs[11]:
         if len(np.unique(ants_f)) > 1:
-            st.pyplot(plot_antenna_comparison_diag(mags_f, ants_f), width='stretch')
+            show_fig(plot_antenna_comparison_diag, mags_f, ants_f)
             _fx(r"U = \sum_{i}\sum_{j} S(x_i, y_j),\quad S=\begin{cases}1 & x_i>y_j\\ \tfrac12 & x_i=y_j\\ 0 & x_i<y_j\end{cases}",
                 note="Mann-Whitney U test between two antennas (distribution equality); p-value shown.",
                 analysis="**Purpose.** Statistical test (Mann-Whitney U) of distribution equality between two antennas: quantifies diversity or an imbalance.\n\n**Anomalies / health.** p >= 0.05 = statistically equivalent antennas (healthy diversity). Very low p + separated medians = one systematically weaker branch (RF/antenna fault) to fix.")
@@ -1072,20 +1109,20 @@ if 11 in tabs:
             st.info("Only one antenna in filtered data")
 if 12 in tabs:
     with tabs[12]:
-        st.pyplot(plot_rb_noise_profile(mags_f, rbs_f, ants_f), width='stretch')
+        show_fig(plot_rb_noise_profile, mags_f, rbs_f, ants_f)
         _fx(r"\text{ratio}_r = \frac{\sigma_r}{\mu_r} \qquad \text{anomaly threshold} = \overline{\sigma_r} + 2\,\operatorname{std}_r(\sigma_r)",
             note="Per-RB standard deviation (noise), sigma/mu ratio, and anomaly detection beyond mean + 2 sigma.",
             analysis="**Purpose.** Per-RB noise/variability profile: sigma_r and the sigma/mu ratio give the relative quality of each sub-band, independent of level.\n\n**Anomalies / health.** Uniform sigma and ratio = homogeneous noise. RBs beyond the threshold (red crosses) = noisy/interfered sub-bands; a localized high ratio = narrowband interference targeting those RBs.")
 if 13 in tabs:
     with tabs[13]:
-        st.pyplot(plot_time_anomalies(mags_f, ts_f), width='stretch')
+        show_fig(plot_time_anomalies, mags_f, ts_f)
         _fx(r"\mathrm{IQR} = Q_3 - Q_1",
             r"\text{outlier}: \ |H_i| < Q_1 - 3\,\mathrm{IQR} \ \ \text{or} \ \ |H_i| > Q_3 + 3\,\mathrm{IQR}",
             note="Outlier detection (IQR x3) + per-bin (10 s) mean +/- std band.",
             analysis="**Purpose.** Detection of point events (IQR x3 outliers) and mean +/- sigma trend per bin. Spots glitches and drops over time.\n\n**Anomalies / health.** Few/no outliers and a stable mean band = nominal operation. Bursts of outliers = glitches/saturation; a drop of the band = level loss. WARNING: with many zeros (guard band), Q1 near 0 makes the IQR detector insensitive: cross-check with the heatmap.")
 if 14 in tabs:
     with tabs[14]:
-        st.pyplot(plot_phase_analysis(phases_f, mags_f), width='stretch')
+        show_fig(plot_phase_analysis, phases_f, mags_f)
         _fx(r"R = \left|\,\frac{1}{N}\sum_{i=1}^{N} e^{\,j\varphi_i}\,\right| \qquad \sigma_{\text{circ}} = \sqrt{-2\ln R}\ \ \text{(rad)}",
             note="Mean resultant length R in [0,1] and circular standard deviation (replaces circular variance).",
             analysis="**Purpose.** Global phase coherence: R close to 1 = concentrated phase (stable/LOS channel); low R = dispersed phase. sigma_circ complements the reading.\n\n**Anomalies / health.** High and stable R = good coherence. A drop of R = loss of coherence (CFO, mobility, noise). WARNING: the spike at 0 deg comes from zero-valued RBs (undefined phase rendered as 0): account for it in the interpretation.")
