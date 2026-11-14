@@ -5,7 +5,8 @@ computed by the PHY is written, per UE / RX antenna / SRS port / resource block,
 to a CSV file inside the gNB container. A Streamlit application is provided to
 analyse the CSV offline.
 
-Current version: **logger v3.1**, **visualizer v8.8**.
+Current version: **logger v3.1**, **visualizer v9.0** (v8.8 is kept: the live views of
+nador and 5g_ansible download it by name).
 
 ## Repository layout
 
@@ -128,7 +129,7 @@ Known defects, handled by visualizer v8.7 where possible:
 
 ```bash
 pip install -r visualizer/requirements.txt
-streamlit run visualizer/streamlit_csi_visualizer_v8.8.py --server.maxUploadSize 4000
+streamlit run visualizer/streamlit_csi_visualizer_v9.0.py --server.maxUploadSize 4000
 ```
 
 Upload a `csi_per_rb.csv` (v3 or v3.1). The whole file is loaded in memory:
@@ -144,6 +145,36 @@ choice appears in the sidebar:
   pilots) are gaps in the profiles; the heatmaps show only the subcarriers with data,
   with ticks giving the real `12*rb + sc` index.
 A subcarrier file has up to 12x the rows of an RB file: a warning is shown above 20 M rows.
+
+v9.0 organises the analysis in eight tabs, in the order of a first analysis, each with a
+one-sentence summary, the formulas, how to read the figures and typical cases (written so
+that a student can use it):
+
+| Tab | Content | Replaces (v8.8) |
+|---|---|---|
+| Start here | automatic key findings, data health per UE (SRS period, missed occasions, pauses, presence), gaps, guide and glossary | Summary, gap table |
+| UEs | level of every UE over time (dB), frequency response, level CDF, per-UE table | — |
+| Frequency | response with 10–90 % and min–max bands, weak RBs, variability specific to each RB | Per-RB, RB Noise, Slot RB |
+| Heatmap | RB × time, one panel per UE / slot / antenna, one colour scale, dB, no smoothing | Heatmap Mag |
+| Time | level per time bin with 5–95 % band, histogram, spectrum, glitches (per-RB robust) | Timeline, Time Anomalies, Slot Temporal, Distribution |
+| Channel | power delay profile, coherence bandwidth, temporal correlation | Multipath |
+| Timing & phase | delay from the phase slope (clock drift, timing advance), residual phase stability, map and linearity | Phase Heat, Phase Analysis |
+| Antennas, ports & slots | branches compared within each UE: level, Δ dB, CV, PAPR, Mann-Whitney, response per antenna | MIMO, Antenna Diag, Slot Quality |
+
+Views removed: redundant ones (four plots of the same per-RB statistics, boxplot and KDE
+next to the histogram and the CDF, violin next to the CDF) and misleading ones (the raw
+phase rotates from one SRS occasion to the next, so its spread looks uniform; a global IQR
+outlier detector flagged the dips of the channel).
+
+It is not tied to a scenario: any number of UEs; one file per RAN node (the CSI of a gNB or
+of a DU); a section file or the full file of a run (`fetch_full`). Time axes show the clock
+time of the CSI markers at round times, so that the curves can be matched afterwards with the
+steps of the experiment; a `csi_windows.json` of the nador / 5g_ansible collection can also be
+loaded to shade them. Times are known per flush batch (5 s): presence and pause durations are
+accurate to about ±5 s. The parser now bounds each batch to one flush period: the logger
+writes no marker for an empty flush, and a pause in the logging used to be spread over the
+next batch. Memory is dominated by the parser (~200 bytes per row measured with v9.0, e.g.
+1.6 GB for 5.5 M rows); the v9.0 analysis adds a few seconds.
 Files of the OCUDU logger (`"source": "ocudu-srs"`, float I/Q) are read the same way.
 
 Live mode (v8.8) follows a CSV that is being appended, e.g. the copy made on the
@@ -190,6 +221,13 @@ cd v3-flexible/test && ./run_tests.sh      # needs gcc, json-c-devel/libjson-c-d
   `-DNRB=273 -DNANT=4 -DFFT=4096`).
 
 ## Changelog
+
+- **visualizer v9.0** (2026-11-14) — Eight tabs (see Visualizer) instead of fifteen, with
+  explanations for students; automatic key findings, grouped per type for many UEs; SRS
+  health (missed occasions, pauses, presence); UE comparison, channel (PDP, coherence
+  bandwidth and time) and timing/residual-phase analyses; clock-time axes; one heatmap colour
+  scale; never-sounded RBs excluded; parser bounds a batch to one flush period. Upload and
+  live modes unchanged otherwise.
 
 - **v3.1.1** (2026-10-14) — Same CSV format (3.1). The flush thread swaps buffers with
   the ring instead of copying the rows under the mutex shared with L1: the v3.1 copy
