@@ -42,7 +42,7 @@ cp oai-csi-logging/docker/Dockerfile.gNB.aw2s.csi.v3.rocky   docker/Dockerfile.g
 cp oai-csi-logging/docker/Dockerfile.build.fhi72.csi.v3.rocky docker/Dockerfile.build.fhi72.csi.rocky
 cp oai-csi-logging/docker/Dockerfile.gNB.fhi72.csi.v3.rocky   docker/Dockerfile.gNB.fhi72.csi.rocky
 cp -r oai-csi-logging/v3-flexible .
-cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh,patch_oai_yaml_int8.sh,patch_srs_p0.sh} .
+cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh,patch_oai_yaml_int8.sh} .
 docker build --target ran-build-csi    --tag ran-build-csi:latest       --file docker/Dockerfile.build.csi.rocky .
 docker build --target oai-gnb-csi      --tag oai-gnb-csi:$RAN_TAG       --file docker/Dockerfile.gNB.csi.rocky .
 docker build --target oai-gnb-aw2s-csi --tag oai-gnb-aw2s-csi:$RAN_TAG  --file docker/Dockerfile.gNB.aw2s.csi.rocky .
