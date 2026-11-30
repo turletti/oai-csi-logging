@@ -14,6 +14,7 @@ nador and 5g_ansible download it by name).
 |---|---|
 | `v3-flexible/src`, `v3-flexible/include` | Logger library (ring buffer, flush thread, CSV writer, env-var config) |
 | `v3-flexible/patch_srs_ul_v3.sh` | Inserts the logger call in `nr_srs_rx_procedures()` (`phy_procedures_nr_gNB.c`) |
+| `v3-flexible/patch_srs_p0.sh` | Sets the p0 of the SRS (`nr_radio_config.c`, hardcoded -80 dBm) to the PUSCH `p0_NominalWithGrant` of the gNB configuration + `SRS_P0_OFFSET` (0 dB by default), so that the SRS estimates stay below the int16 limit when the UE sends data |
 | `v3-flexible/apply_csi_v3_cmake.sh` | Links `libcsi_logging_v3.a` / json-c into `nr-softmodem` |
 | `v3-flexible/patch_csi_init_main_v3.sh` | Adds the logger header to `nr-softmodem.c` |
 | `v3-flexible/patch_oai_yaml_int8.sh` | Independent fix: yaml-cpp int8/uint8 misparse (RedCap r17, `ul_max_mcs`) |
@@ -41,7 +42,7 @@ cp oai-csi-logging/docker/Dockerfile.gNB.aw2s.csi.v3.rocky   docker/Dockerfile.g
 cp oai-csi-logging/docker/Dockerfile.build.fhi72.csi.v3.rocky docker/Dockerfile.build.fhi72.csi.rocky
 cp oai-csi-logging/docker/Dockerfile.gNB.fhi72.csi.v3.rocky   docker/Dockerfile.gNB.fhi72.csi.rocky
 cp -r oai-csi-logging/v3-flexible .
-cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh,patch_oai_yaml_int8.sh} .
+cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh,patch_oai_yaml_int8.sh,patch_srs_p0.sh} .
 docker build --target ran-build-csi    --tag ran-build-csi:latest       --file docker/Dockerfile.build.csi.rocky .
 docker build --target oai-gnb-csi      --tag oai-gnb-csi:$RAN_TAG       --file docker/Dockerfile.gNB.csi.rocky .
 docker build --target oai-gnb-aw2s-csi --tag oai-gnb-aw2s-csi:$RAN_TAG  --file docker/Dockerfile.gNB.aw2s.csi.rocky .

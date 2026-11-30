@@ -50,7 +50,7 @@ RUN test -f /usr/local/lib/libcsi_logging_v3.a || (echo "❌ libcsi_logging_v3.a
 # (ran-build-fhi72 may have been built from a context without them)
 WORKDIR /oai-ran
 COPY v3-flexible ./v3-flexible
-COPY patch_srs_ul_v3.sh patch_csi_init_main_v3.sh patch_oai_yaml_int8.sh apply_csi_v3_cmake.sh ./
+COPY patch_srs_ul_v3.sh patch_csi_init_main_v3.sh patch_oai_yaml_int8.sh apply_csi_v3_cmake.sh patch_srs_p0.sh ./
 
 # STEP 1: CSI v3 sources in the OAI tree
 RUN mkdir -p openair1/PHY/NR_ESTIMATION/csi_v3_support && \
@@ -74,6 +74,14 @@ RUN bash patch_oai_yaml_int8.sh /oai-ran && \
     grep -q 'as<uint16_t>() /\*RC8\*/' /oai-ran/common/config/yaml/config_yaml.cpp || \
     (echo "❌ YAML int8 patch verification FAILED" && exit 1) && \
     echo "✅ yaml-cpp int8 parser patch applied and verified"
+
+# STEP 2c: SRS p0 = PUSCH p0_NominalWithGrant of the gNB configuration + SRS_P0_OFFSET (OAI hardcodes -80 dBm, 16 dB
+# above a p0_NominalWithGrant of -96): the SRS channel estimates otherwise reach the int16 limit when the UE sends data
+ARG SRS_P0_OFFSET=0
+RUN export OAI_DIR=/oai-ran SRS_P0_OFFSET=${SRS_P0_OFFSET} && \
+    bash patch_srs_p0.sh && \
+    grep -q "R2Lab: SRS p0 from the PUSCH p0_NominalWithGrant (patch_srs_p0.sh)" /oai-ran/openair2/LAYER2/NR_MAC_gNB/nr_radio_config.c || \
+    (echo "❌ SRS p0 patch verification FAILED" && exit 1)
 
 # STEP 3: CSI v3 sources in CMakeLists.txt
 RUN sed -i '/\${OPENAIR1_DIR}\/PHY\/NR_ESTIMATION\/nr_ul_channel_estimation\.c/a\  \${OPENAIR1_DIR}/PHY/NR_ESTIMATION/csi_v3_support/csi_integration_v3.c' CMakeLists.txt && \
