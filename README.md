@@ -17,13 +17,13 @@ nador and 5g_ansible download it by name).
 | `v3-flexible/patch_srs_p0.sh` | Sets the p0 of the SRS (`nr_radio_config.c`, hardcoded -80 dBm) to the PUSCH `p0_NominalWithGrant` of the gNB configuration + `SRS_P0_OFFSET` (0 dB by default), so that the SRS estimates stay below the int16 limit when the UE sends data |
 | `v3-flexible/apply_csi_v3_cmake.sh` | Links `libcsi_logging_v3.a` / json-c into `nr-softmodem` |
 | `v3-flexible/patch_csi_init_main_v3.sh` | Adds the logger header to `nr-softmodem.c` |
-| `v3-flexible/patch_oai_yaml_int8.sh` | Independent fix: yaml-cpp int8/uint8 misparse (RedCap r17, `ul_max_mcs`) |
+| `v3-flexible/patch_oai_yaml_int8.sh` | Independent fix: yaml-cpp int8/uint8 misparse (RedCap r17, `ul_max_mcs`), only needed with yaml-cpp < 0.7 (Rocky/EL9); not used by the Ubuntu images (yaml-cpp 0.8) |
 | `v3-flexible/test/` | Host-side tests (no OAI build needed) |
-| `docker/Dockerfile.build.csi.v3.rocky` | `ran-build-csi` image: patches + builds OAI with the logger |
-| `docker/Dockerfile.gNB.csi.v3.rocky` | `oai-gnb-csi` image (rfsim / USRP) |
-| `docker/Dockerfile.gNB.aw2s.csi.v3.rocky` | `oai-gnb-aw2s-csi` image |
-| `docker/Dockerfile.build.fhi72.csi.v3.rocky` | `ran-build-fhi72-csi` image: `ran-build-fhi72` + logger, gNB rebuilt with the 7.2 transport |
-| `docker/Dockerfile.gNB.fhi72.csi.v3.rocky` | `oai-gnb-fhi72-csi` image (7.2 fronthaul, Benetel RUs) |
+| `docker/Dockerfile.build.csi.v3.ubuntu` | `ran-build-csi` image: patches + builds OAI with the logger |
+| `docker/Dockerfile.gNB.csi.v3.ubuntu` | `oai-gnb-csi` image (rfsim / USRP) |
+| `docker/Dockerfile.gNB.aw2s.csi.v3.ubuntu` | `oai-gnb-aw2s-csi` image |
+| `docker/Dockerfile.build.fhi72.csi.v3.ubuntu` | `ran-build-fhi72-csi` image: `ran-build-fhi72` + logger, gNB rebuilt with the 7.2 transport |
+| `docker/Dockerfile.gNB.fhi72.csi.v3.ubuntu` | `oai-gnb-fhi72-csi` image (7.2 fronthaul, Benetel RUs) |
 | `visualizer/` | Streamlit analysis app + `requirements.txt` |
 | `tools/csi_diag.py` | Offline per-UE diagnosis of the frequency profile (level, tilt, ripple, delay, PDP) |
 
@@ -36,26 +36,29 @@ The CI clones `openairinterface5g` at tag `RAN_TAG` (e.g. `2026.w38`), then, fro
 this repository:
 
 ```bash
-cp oai-csi-logging/docker/Dockerfile.build.csi.v3.rocky      docker/Dockerfile.build.csi.rocky
-cp oai-csi-logging/docker/Dockerfile.gNB.csi.v3.rocky        docker/Dockerfile.gNB.csi.rocky
-cp oai-csi-logging/docker/Dockerfile.gNB.aw2s.csi.v3.rocky   docker/Dockerfile.gNB.aw2s.csi.rocky
-cp oai-csi-logging/docker/Dockerfile.build.fhi72.csi.v3.rocky docker/Dockerfile.build.fhi72.csi.rocky
-cp oai-csi-logging/docker/Dockerfile.gNB.fhi72.csi.v3.rocky   docker/Dockerfile.gNB.fhi72.csi.rocky
+cp oai-csi-logging/docker/Dockerfile.build.csi.v3.ubuntu      docker/Dockerfile.build.csi.ubuntu
+cp oai-csi-logging/docker/Dockerfile.gNB.csi.v3.ubuntu        docker/Dockerfile.gNB.csi.ubuntu
+cp oai-csi-logging/docker/Dockerfile.gNB.aw2s.csi.v3.ubuntu   docker/Dockerfile.gNB.aw2s.csi.ubuntu
+cp oai-csi-logging/docker/Dockerfile.build.fhi72.csi.v3.ubuntu docker/Dockerfile.build.fhi72.csi.ubuntu
+cp oai-csi-logging/docker/Dockerfile.gNB.fhi72.csi.v3.ubuntu   docker/Dockerfile.gNB.fhi72.csi.ubuntu
 cp -r oai-csi-logging/v3-flexible .
-cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh,patch_oai_yaml_int8.sh} .
-docker build --target ran-build-csi    --tag ran-build-csi:latest       --file docker/Dockerfile.build.csi.rocky .
-docker build --target oai-gnb-csi      --tag oai-gnb-csi:$RAN_TAG       --file docker/Dockerfile.gNB.csi.rocky .
-docker build --target oai-gnb-aw2s-csi --tag oai-gnb-aw2s-csi:$RAN_TAG  --file docker/Dockerfile.gNB.aw2s.csi.rocky .
+cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh} .
+docker build --target ran-build-csi    --tag ran-build-csi:latest       --file docker/Dockerfile.build.csi.ubuntu .
+docker build --target oai-gnb-csi      --tag oai-gnb-csi:$RAN_TAG       --file docker/Dockerfile.gNB.csi.ubuntu .
+docker build --target oai-gnb-aw2s-csi --tag oai-gnb-aw2s-csi:$RAN_TAG  --file docker/Dockerfile.gNB.aw2s.csi.ubuntu .
 # 7.2 fronthaul: after the ran-build-fhi72 image of the oai-gnb-fhi72 job (same DPDK / xran)
-docker build --target ran-build-fhi72-csi --tag ran-build-fhi72-csi:latest     --file docker/Dockerfile.build.fhi72.csi.rocky .
-docker build --target oai-gnb-fhi72-csi   --tag oai-gnb-fhi72-csi:$RAN_TAG     --file docker/Dockerfile.gNB.fhi72.csi.rocky .
+docker build --target ran-build-fhi72-csi --tag ran-build-fhi72-csi:latest     --file docker/Dockerfile.build.fhi72.csi.ubuntu .
+docker build --target oai-gnb-fhi72-csi   --tag oai-gnb-fhi72-csi:$RAN_TAG     --file docker/Dockerfile.gNB.fhi72.csi.ubuntu .
 ```
 
-`Dockerfile.build.fhi72.csi.v3.rocky` starts from `ran-build-fhi72:latest`, so it must
+The images are based on Ubuntu 24.04, like the OAI `*.ubuntu` Dockerfiles. The Rocky 9 Dockerfiles
+(`*.v3.rocky`, images up to 2026.w48) are in the history, last in commit `c19ca8f`.
+
+`Dockerfile.build.fhi72.csi.v3.ubuntu` starts from `ran-build-fhi72:latest`, so it must
 run after the job that builds it; pass `--build-arg XRAN_LOCATION=...` if libxran is
 not in `/opt/phy/fhi_lib/lib` there.
 
-`Dockerfile.build.csi.v3.rocky` builds the library, copies the sources into
+`Dockerfile.build.csi.v3.ubuntu` builds the library, copies the sources into
 `openair1/PHY/NR_ESTIMATION/csi_v3_support/`, applies the patch scripts (each one
 verifies its own result and fails the build otherwise) and builds OAI.
 
