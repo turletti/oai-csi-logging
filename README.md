@@ -20,27 +20,28 @@ nador and 5g_ansible download it by name).
 | `v3-flexible/patch_oai_yaml_int8.sh` | Independent fix: yaml-cpp int8/uint8 misparse (RedCap r17, `ul_max_mcs`), only needed with yaml-cpp < 0.7 (Rocky/EL9); not used by the Ubuntu images (yaml-cpp 0.8) |
 | `v3-flexible/test/` | Host-side tests (no OAI build needed) |
 | `docker/Dockerfile.build.csi.v3.ubuntu` | `ran-build-csi` image: patches + builds OAI with the logger |
-| `docker/Dockerfile.gNB.csi.v3.ubuntu` | `oai-gnb-csi` image (rfsim / USRP) |
-| `docker/Dockerfile.gNB.aw2s.csi.v3.ubuntu` | `oai-gnb-aw2s-csi` image |
 | `docker/Dockerfile.build.fhi72.csi.v3.ubuntu` | `ran-build-fhi72-csi` image: `ran-build-fhi72` + logger, gNB rebuilt with the 7.2 transport |
-| `docker/Dockerfile.gNB.fhi72.csi.v3.ubuntu` | `oai-gnb-fhi72-csi` image (7.2 fronthaul, Benetel RUs) |
+| `docker/make_csi_dockerfile.py` | Writes the Dockerfiles of the final `-csi` images (`oai-gnb-csi`, `oai-gnb-aw2s-csi`, `oai-gnb-fhi72-csi`) from the OAI ones of the tag being built |
 | `visualizer/` | Streamlit analysis app + `requirements.txt` |
 | `tools/csi_diag.py` | Offline per-UE diagnosis of the frequency profile (level, tilt, ripple, delay, PDP) |
 
-The directory name `v3-flexible/` and the Dockerfile names are used as-is by the
-weekly GitLab CI (see below): do not rename them without updating the CI.
+The directory name `v3-flexible/` and the Dockerfile and script names are used as-is by
+[duranta-images](https://github.com/ifran-project/duranta-images) (see below): do not rename them without updating
+its `build.sh`.
 
-## How the images are built (weekly CI)
+## How the images are built (duranta-images)
 
-The CI clones `openairinterface5g` at tag `RAN_TAG` (e.g. `2026.w38`), then, from
-this repository:
+`build.sh` of duranta-images clones the Duranta `openairinterface5g` at tag `RAN_TAG` (e.g. `2026.w49`), then, from
+this repository (pinned to a commit):
 
 ```bash
 cp oai-csi-logging/docker/Dockerfile.build.csi.v3.ubuntu      docker/Dockerfile.build.csi.ubuntu
-cp oai-csi-logging/docker/Dockerfile.gNB.csi.v3.ubuntu        docker/Dockerfile.gNB.csi.ubuntu
-cp oai-csi-logging/docker/Dockerfile.gNB.aw2s.csi.v3.ubuntu   docker/Dockerfile.gNB.aw2s.csi.ubuntu
 cp oai-csi-logging/docker/Dockerfile.build.fhi72.csi.v3.ubuntu docker/Dockerfile.build.fhi72.csi.ubuntu
-cp oai-csi-logging/docker/Dockerfile.gNB.fhi72.csi.v3.ubuntu   docker/Dockerfile.gNB.fhi72.csi.ubuntu
+# Final images: the OAI Dockerfiles of RAN_TAG, with the CSI build image, the json-c runtime and /data/csi
+M=oai-csi-logging/docker/make_csi_dockerfile.py
+$M docker/Dockerfile.gNB.ubuntu       docker/Dockerfile.gNB.csi.ubuntu       --build-image ran-build-csi       --target oai-gnb-csi
+$M docker/Dockerfile.gNB.aw2s.ubuntu  docker/Dockerfile.gNB.aw2s.csi.ubuntu  --build-image ran-build-csi       --target oai-gnb-aw2s-csi
+$M docker/Dockerfile.gNB.fhi72.ubuntu docker/Dockerfile.gNB.fhi72.csi.ubuntu --build-image ran-build-fhi72-csi --target oai-gnb-fhi72-csi
 cp -r oai-csi-logging/v3-flexible .
 cp oai-csi-logging/v3-flexible/{patch_srs_ul_v3.sh,apply_csi_v3_cmake.sh,patch_csi_init_main_v3.sh} .
 docker build --target ran-build-csi    --tag ran-build-csi:latest       --file docker/Dockerfile.build.csi.ubuntu .
@@ -51,7 +52,10 @@ docker build --target ran-build-fhi72-csi --tag ran-build-fhi72-csi:latest     -
 docker build --target oai-gnb-fhi72-csi   --tag oai-gnb-fhi72-csi:$RAN_TAG     --file docker/Dockerfile.gNB.fhi72.csi.ubuntu .
 ```
 
-The images are based on Ubuntu 24.04, like the OAI `*.ubuntu` Dockerfiles. The Rocky 9 Dockerfiles
+The final `-csi` Dockerfiles are generated, not kept here: they follow the OAI Dockerfiles of each tag (runtime
+packages, library versions such as the UHD 4.11 of 2026.w49). `make_csi_dockerfile.py` stops with an error when an
+OAI Dockerfile no longer has the expected structure (one `FROM ran-build*:latest AS gnb-build`, a final stage, one
+`ENTRYPOINT`). The images are based on Ubuntu 24.04, like the OAI `*.ubuntu` Dockerfiles. The Rocky 9 Dockerfiles
 (`*.v3.rocky`, images up to 2026.w48) are in the history, last in commit `c19ca8f`.
 
 `Dockerfile.build.fhi72.csi.v3.ubuntu` starts from `ran-build-fhi72:latest`, so it must
